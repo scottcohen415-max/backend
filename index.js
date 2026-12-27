@@ -20,7 +20,7 @@ const app = express();
 if (!fs.existsSync("./ClientSettings")) fs.mkdirSync("./ClientSettings");
 
 global.JWT_SECRET = functions.MakeID();
-const PORT = config.port;
+const PORT = process.env.PORT || config.port;
 const WEBSITEPORT = config.Website.websiteport;
 
 let httpsServer;
@@ -34,10 +34,6 @@ if (config.bEnableHTTPS) {
 
     httpsServer = https.createServer(httpsOptions, app);
 }
-
-if (!fs.existsSync("./ClientSettings")) fs.mkdirSync("./ClientSettings");
-
-global.JWT_SECRET = functions.MakeID();
 
 console.log('Welcome to Reload Backend\n');
 
@@ -104,7 +100,7 @@ fs.readdirSync("./routes").forEach(fileName => {
     try {
         app.use(require(`./routes/${fileName}`));
     } catch (err) {
-        log.error(`Routes Error: Failed to load ${fileName}`)
+        log.error(`Routes Error: Failed to load ${fileName} - ${err.stack || err}`);
     }
 });
 
@@ -112,7 +108,7 @@ fs.readdirSync("./Api").forEach(fileName => {
     try {
         app.use(require(`./Api/${fileName}`));
     } catch (err) {
-        log.error(`Reload API Error: Failed to load ${fileName}`)
+        log.error(`Reload API Error: Failed to load ${fileName} - ${err.stack || err}`);
     }
 });
 
@@ -263,7 +259,7 @@ app.use((req, res, next) => {
     const url = req.originalUrl;
     log.debug(`Missing endpoint: ${req.method} ${url} request port ${req.socket.localPort}`);
     if (req.url.includes("..")) {
-        res.redirect("https://youtu.be/dQw4w9WgXcQ");
+        res.redirect("https://youtu.be");
         return;
     }
     error.createError(
