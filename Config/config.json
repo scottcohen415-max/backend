@@ -1,12 +1,13 @@
 {
     "moderators": ["discordId", "discordId2"],
   "discord": {
-    "bUseDiscordBot": true,
+    "bUseDiscordBot": false,
     "bot_token": "",
     "bEnableInGamePlayerCount": true
   },
   "mongodb": {
-    "database": "mongodb://127.0.0.1/Reload"
+   "database": "mongodb+srv://scottcohen416_db_user:YOUR_PASSWORD@cluster0.tesmior.mongodb.net/Reload"
+
   },
     "chat": {
         "//": "Disabling global chat can help the server to perform faster as less resources are used.",
