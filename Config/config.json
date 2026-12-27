@@ -6,7 +6,7 @@
     "bEnableInGamePlayerCount": true
   },
   "mongodb": {
-   "database": "mongodb+srv://scottcohen416_db_user:YOUR_PASSWORD@cluster0.tesmior.mongodb.net/Reload"
+   "database": "mongodb+srv://scottcohen416_db_user:le2FgPTj7FmHWeJ4@cluster0.tesmior.mongodb.net/Reload"
 
   },
     "chat": {
