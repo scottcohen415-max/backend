@@ -1,267 +1,297 @@
+
 const express = require("express");
 const mongoose = require("mongoose");
 const fs = require("fs");
-const express = require("express");
-const mongoose = require("mongoose");
-const fs = require("fs");
+const path = require("path");
 const rateLimit = require("express-rate-limit");
 const jwt = require("jsonwebtoken");
-const path = require("path");
-const kv = require("./structs/kv.js");
-const config = JSON.parse(fs.readFileSync("./Config/config.json").toString());
-const WebSocket = require("ws");
 const https = require("https");
 
+const kv = require("./structs/kv.js");
 const log = require("./structs/log.js");
 const error = require("./structs/error.js");
 const functions = require("./structs/functions.js");
 const CheckForUpdate = require("./structs/checkforupdate.js");
 const AutoBackendRestart = require("./structs/autobackendrestart.js");
 
+const config = JSON.parse(
+    fs.readFileSync("./Config/config.json", "utf8")
+);
+
 const app = express();
 
+console.log("Welcome to Reload Backend");
+
 if (!fs.existsSync("./ClientSettings")) {
-    fs.mkdirSync("./ClientSettings");
+    fs.mkdirSync("./ClientSettings", { recursive: true });
 }
 
-global.JWT_SECRET = functions.MakeID();
-
-const PORT = process.env.PORT || config.port;
-const WEBSITEPORT = config.Website.websiteport;
-
-let httpsServer;
-
-if (config.bEnableHTTPS) {
-    const httpsOptions = {
-        cert: fs.readFileSync(config.ssl.cert),
-        ca: fs.existsSync(config.ssl.ca)
-            ? fs.readFileSync(config.ssl.ca)
-            : undefined,
-        key: fs.readFileSync(config.ssl.key)
-    };
-
-    httpsServer = https.createServer(httpsOptions, app);
-}
-
-console.log("Welcome to Reload Backend\n");
-
-// Load tokens
-const tokens = JSON.parse(
-    fs.readFileSync("./tokenManager/tokens.json").toString()
-);
-
-for (let tokenType in tokens) {
-    for (let tokenIndex in tokens[tokenType]) {
-        const token = tokens[tokenType][tokenIndex].token.replace("eg1~", "");
-        const decodedToken = jwt.decode(token);
-
-        if (!decodedToken) continue;
-
-        if (
-            DateAddHours(
-                new Date(decodedToken.creation_date),
-                decodedToken.hours_expire
-            ).getTime() <= Date.now()
-        ) {
-            tokens[tokenType].splice(Number(tokenIndex), 1);
-        }
-    }
-}
-
-fs.writeFileSync(
-    "./tokenManager/tokens.json",
-    JSON.stringify(tokens, null, 2)
-);
-
-global.accessTokens = tokens.accessTokens;
-global.refreshTokens = tokens.refreshTokens;
-global.clientTokens = tokens.clientTokens;
+global.JWT_SECRET = process.env.JWT_SECRET || functions.MakeID();
 global.kv = kv;
 global.exchangeCodes = [];
 
-// Version and updates
-let updateFound = false;
+const PORT = process.env.PORT || config.port;
 
-const packageJson = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "./package.json")).toString()
-);
+app.set("trust proxy", 1);
 
-if (!packageJson) {
-    throw new Error("Failed to parse package.json");
-}
-
-const version = packageJson.version;
-
-const checkUpdates = async () => {
-    if (updateFound) return;
-
-    try {
-        const updateAvailable = await CheckForUpdate.checkForUpdate(version);
-
-        if (updateAvailable) {
-            updateFound = true;
-        }
-    } catch (err) {
-        log.error("Failed to check for updates");
-    }
-};
-
-checkUpdates();
-setInterval(checkUpdates, 60000);
-
-// MongoDB
-mongoose.set("strictQuery", true);
-
-mongoose.connect(config.mongodb.database)
-    .then(() => {
-        log.backend("App successfully connected to MongoDB!");
-    })
-    .catch(err => {
-        log.error("MongoDB failed to connect: " + err.message);
-    });
-
-mongoose.connection.on("error", err => {
-    log.error("MongoDB connection error: " + err.message);
-});
-
-// Middleware
 app.use(rateLimit({
-    windowMs: 0.5 * 60 * 1000,
-    max: 55
+    windowMs: 30 * 1000,
+    max: 55,
+    standardHeaders: true,
+    legacyHeaders: false
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 
-// Health check endpoint
-app.get("/", (req, res) => {
+// Load saved tokens safely
+try {
+    const tokenFile = "./tokenManager/tokens.json";
+
+    const tokens = JSON.parse(
+        fs.readFileSync(tokenFile, "utf8")
+    );
+
+    for (const tokenType of Object.keys(tokens)) {
+        tokens[tokenType] = tokens[tokenType].filter(item => {
+            try {
+                const decoded = jwt.decode(
+                    item.token.replace("eg1~", "")
+                );
+
+                if (!decoded || !decoded.creation_date ||
+                    !decoded.hours_expire) {
+                    return false;
+                }
+
+                const expiration = new Date(decoded.creation_date);
+                expiration.setHours(
+                    expiration.getHours() + decoded.hours_expire
+                );
+
+                return expiration.getTime() > Date.now();
+            } catch {
+                return false;
+            }
+        });
+    }
+
+    fs.writeFileSync(
+        tokenFile,
+        JSON.stringify(tokens, null, 2)
+    );
+
+    global.accessTokens = tokens.accessTokens || [];
+    global.refreshTokens = tokens.refreshTokens || [];
+    global.clientTokens = tokens.clientTokens || [];
+
+    console.log("Token manager loaded successfully.");
+} catch (err) {
+    console.error("Token manager error:", err.message);
+    global.accessTokens = [];
+    global.refreshTokens = [];
+    global.clientTokens = [];
+}
+
+// Load existing routes
+function loadRoutes(directory, label) {
+    if (!fs.existsSync(directory)) {
+        console.warn(`${label} directory not found: ${directory}`);
+        return;
+    }
+
+    for (const file of fs.readdirSync(directory)) {
+        if (!file.endsWith(".js")) continue;
+
+        try {
+            const route = require(path.resolve(directory, file));
+
+            if (typeof route === "function" ||
+                (route && typeof route === "object")) {
+                app.use(route);
+                console.log(`${label} loaded: ${file}`);
+            }
+        } catch (err) {
+            console.error(
+                `${label} failed to load ${file}:`,
+                err.stack || err
+            );
+        }
+    }
+}
+
+loadRoutes("./routes", "Route");
+loadRoutes("./Api", "API");
+
+// Health check for Render
+app.get("/health", (req, res) => {
     res.status(200).json({
         status: "online",
-        service: "Reload Backend"
+        backend: "Reload Backend",
+        database: mongoose.connection.readyState === 1
+            ? "connected"
+            : "disconnected"
     });
 });
 
-// Existing unknown endpoint
 app.get("/unknown", (req, res) => {
-    log.debug("GET /unknown endpoint called");
-
     res.json({
         msg: "Reload Backend - Made by Burlone"
     });
 });
 
-// Load existing routes
-fs.readdirSync("./routes").forEach(fileName => {
+// Database connection
+async function connectDatabase() {
     try {
-        app.use(require(`./routes/${fileName}`));
+        await mongoose.connect(config.mongodb.database);
+        log.backend("App successfully connected to MongoDB!");
     } catch (err) {
-        log.error(
-            `Routes Error: Failed to load ${fileName} - ${err.stack || err}`
-        );
+        log.error("MongoDB connection failed: " + err.message);
+        throw err;
     }
-});
-
-fs.readdirSync("./Api").forEach(fileName => {
-    try {
-        app.use(require(`./Api/${fileName}`));
-    } catch (err) {
-        log.error(
-            `Reload API Error: Failed to load ${fileName} - ${err.stack || err}`
-        );
-    }
-});
-
-// Start backend
-let server;
-
-const startBackend = () => {
-    server = app.listen(PORT, () => {
-        log.backend(`Backend started listening on port ${PORT} (SSL Disabled)`);
-
-        require("./xmpp/xmpp.js");
-
-        if (config.discord.bUseDiscordBot === true) {
-            require("./DiscordBot");
-        }
-
-        if (config.bUseAutoRotate === true) {
-            require("./structs/autorotate.js");
-        }
-    });
-
-    server.on("error", async err => {
-        if (err.code === "EADDRINUSE") {
-            log.error(`Port ${PORT} is already in use!`);
-            await functions.sleep(3000);
-            process.exit(0);
-        } else {
-            throw err;
-        }
-    });
-};
-
-if (config.bEnableHTTPS) {
-    server = httpsServer.listen(PORT, () => {
-        log.backend(`Backend started listening on port ${PORT} (SSL Enabled)`);
-
-        require("./xmpp/xmpp.js");
-
-        if (config.discord.bUseDiscordBot === true) {
-            require("./DiscordBot");
-        }
-
-        if (config.bUseAutoRotate === true) {
-            require("./structs/autorotate.js");
-        }
-    });
-} else {
-    startBackend();
 }
 
-// Automatic restart
-if (config.bEnableAutoBackendRestart === true) {
-    AutoBackendRestart.scheduleRestart(config.bRestartTime);
+// Main server
+let server;
+
+async function startBackend() {
+    try {
+        await connectDatabase();
+
+        if (config.bEnableHTTPS) {
+            const sslOptions = {
+                cert: fs.readFileSync(config.ssl.cert),
+                key: fs.readFileSync(config.ssl.key),
+                ca: config.ssl.ca && fs.existsSync(config.ssl.ca)
+                    ? fs.readFileSync(config.ssl.ca)
+                    : undefined
+            };
+
+            server = https.createServer(sslOptions, app);
+        } else {
+            server = require("http").createServer(app);
+        }
+
+        server.listen(PORT, () => {
+            log.backend(
+                `Backend started listening on port ${PORT}`
+            );
+
+            // Start XMPP
+            try {
+                require("./xmpp/xmpp.js");
+            } catch (err) {
+                log.error("XMPP startup failed: " + err.message);
+            }
+
+            // Discord bot
+            if (config.discord?.bUseDiscordBot === true) {
+                try {
+                    require("./DiscordBot");
+                } catch (err) {
+                    log.error("Discord startup failed: " + err.message);
+                }
+            }
+
+            // Auto rotate
+            if (config.bUseAutoRotate === true) {
+                try {
+                    require("./structs/autorotate.js");
+                } catch (err) {
+                    log.error("Auto rotate failed: " + err.message);
+                }
+            }
+
+            console.log("Reload Backend is ONLINE!");
+        });
+
+        server.on("error", err => {
+            log.error("Backend server error: " + err.message);
+            process.exit(1);
+        });
+
+    } catch (err) {
+        console.error("Backend startup failed:", err);
+        process.exit(1);
+    }
+}
+
+// Update checker
+if (CheckForUpdate) {
+    try {
+        const packageJson = require("./package.json");
+
+        CheckForUpdate.checkForUpdate(packageJson.version)
+            .catch(err => log.error("Update check failed: " + err.message));
+    } catch (err) {
+        log.error("Update checker error: " + err.message);
+    }
 }
 
 // Caldera Service
-if (config.bEnableCalderaService === true) {
-    const createCalderaService = require("./CalderaService/calderaservice");
-    const calderaService = createCalderaService();
+function startCaldera() {
+    if (config.bEnableCalderaService !== true) return;
 
-    if (!config.bGameVersion) {
-        log.calderaservice("Please define a version in the config!");
-    } else {
+    try {
+        if (!config.bGameVersion) {
+            log.calderaservice("Please define a version in config!");
+            return;
+        }
+
+        const createCalderaService =
+            require("./CalderaService/calderaservice");
+
+        const calderaService = createCalderaService();
+
         calderaService.listen(config.bCalderaServicePort, () => {
             log.calderaservice(
-                `Caldera Service started listening on port ${config.bCalderaServicePort}`
+                `Caldera Service listening on port ${config.bCalderaServicePort}`
             );
         });
+
+        calderaService.on("error", err => {
+            log.error("Caldera Service error: " + err.message);
+        });
+
+    } catch (err) {
+        log.error("Caldera startup failed: " + err.message);
     }
 }
 
 // Website
-if (config.Website.bUseWebsite === true) {
-    const websiteApp = express();
+function startWebsite() {
+    if (config.Website?.bUseWebsite !== true) return;
 
-    require("./Website/website")(websiteApp);
+    try {
+        const websiteApp = express();
 
-    websiteApp.listen(WEBSITEPORT, () => {
-        log.website(`Website started listening on port ${WEBSITEPORT}`);
-    });
+        require("./Website/website")(websiteApp);
+
+        const websitePort = config.Website.websiteport || 3000;
+
+        websiteApp.listen(websitePort, () => {
+            log.website(
+                `Website listening on port ${websitePort}`
+            );
+        });
+
+    } catch (err) {
+        log.error("Website startup failed: " + err.message);
+    }
 }
 
-// Catch-all 404 handler
-app.use((req, res) => {
-    const url = req.originalUrl;
-
-    log.debug(
-        `Missing endpoint: ${req.method} ${url} request port ${req.socket.localPort}`
-    );
-
-    if (req.url.includes("..")) {
-        res.redirect("https://youtu.be");
-        return;
+// Automatic backend restart
+if (config.bEnableAutoBackendRestart === true) {
+    try {
+        AutoBackendRestart.scheduleRestart(config.bRestartTime);
+    } catch (err) {
+        log.error("Auto restart error: " + err.message);
     }
+}
+
+// Missing endpoint handler
+app.use((req, res) => {
+    log.debug(`Missing endpoint: ${req.method} ${req.originalUrl}`);
 
     error.createError(
         "errors.com.epicgames.common.not_found",
@@ -274,11 +304,9 @@ app.use((req, res) => {
     );
 });
 
-function DateAddHours(pdate, number) {
-    const date = pdate;
-    date.setHours(date.getHours() + number);
-
-    return date;
-}
+// Start services
+startCaldera();
+startWebsite();
+startBackend();
 
 module.exports = app;
