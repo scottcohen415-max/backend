@@ -38,10 +38,10 @@
       "websiteport": 100
     },
 
-    "//": "to add more gameserver on 'gameServerIP' add ip:port:playlist",
-    "matchmakerIP": "127.0.0.1:80",
-    "gameServerIP": ["127.0.0.1:7777:playlist_defaultsolo"],
-    
+      "//": "to add more gameserver on 'gameServerIP' add ip:port:playlist",
+    "matchmakerIP": "https://project-loom-ebn3.onrender.com",
+    "gameServerIP": ["147.185.221.222:18669:playlist_defaultsolo"],
+
     "//": "For 'BattlePassSeason' enter only the number of your season (from 2 to 20)",
     "bEnableBattlepass": false,
     "bBattlePassSeason": 2,
